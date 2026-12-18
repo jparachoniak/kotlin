@@ -8,6 +8,7 @@
 #include "CallsChecker.hpp"
 #include "KAssert.h"
 #include "Logging.hpp"
+#include "concurrent/PriorityLoan.hpp"
 #include "mm/ThreadData.hpp"
 
 using namespace kotlin;
@@ -19,6 +20,8 @@ void gcScheduler::internal::MutatorAssists::ThreadData::safePoint() noexcept {
     auto pauseHandle = thread_.suspensionData().pauseMutationInScope("assisting GC");
     startedWaiting_.store(epoch * 2, std::memory_order_release);
     {
+        // The GC thread ends this wait, when it completes the epoch.
+        PriorityLoan loan;
         std::unique_lock guard(owner_.m_);
         RuntimeLogDebug({kTagGC}, "Thread is assisting for epoch %" PRId64, epoch);
         owner_.cv_.wait(guard, noNeedToWait);

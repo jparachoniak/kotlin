@@ -34,8 +34,10 @@ public:
     bool SweepAndDestroy(typename SweepTraits::GCSweepScope& sweepHandle, FinalizerQueue& finalizerQueue) noexcept {
         CustomAllocDebug("SingleObjectPage@%p::SweepAndDestroy()", this);
         if (!SweepTraits::trySweepElement(Data(), finalizerQueue, sweepHandle)) {
+            sweepHandle.addKeptObjects(1, SweepTraits::keptSizeBytes(Data()));
             return true;
         }
+        sweepHandle.addSweptObjects(1);
 
         Destroy<SweepTraits>();
 

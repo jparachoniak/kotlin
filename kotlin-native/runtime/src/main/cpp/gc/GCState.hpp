@@ -13,6 +13,7 @@
 #include "CallsChecker.hpp"
 #include "KAssert.h"
 #include "Utils.hpp"
+#include "concurrent/PriorityLoan.hpp"
 
 class GCStateHolder {
 public:
@@ -43,10 +44,14 @@ public:
     void finalized(int64_t epoch) { finalizedEpoch.set(epoch); }
 
     void waitEpochFinished(int64_t epoch) {
+        // The GC thread ends this wait.
+        kotlin::PriorityLoan loan;
         finishedEpoch.wait([this, epoch] { return *finishedEpoch >= epoch || shutdownFlag_; });
     }
 
     void waitEpochFinalized(int64_t epoch) {
+        // The GC thread and, after it, the finalizer thread end this wait.
+        kotlin::PriorityLoan loan;
         finalizedEpoch.wait([this, epoch] { return *finalizedEpoch >= epoch || shutdownFlag_; });
     }
 

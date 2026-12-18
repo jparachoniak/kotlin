@@ -36,12 +36,18 @@ auto alloc(uint64_t blockSize) {
 TEST_F(CustomAllocatorTest, SingleObjectPageSweepEmptyPage) {
     auto [page, obj] = alloc(kMinBlockSize);
     EXPECT_FALSE(page->SweepAndDestroy<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+    EXPECT_EQ(sweepHandle().sweptCount, uint64_t(1));
+    EXPECT_EQ(sweepHandle().keptCount, uint64_t(0));
+    EXPECT_EQ(sweepHandle().keptSizeBytes, size_t(0));
 }
 
 TEST_F(CustomAllocatorTest, SingleObjectPageSweepFullPage) {
     auto [page, obj] = alloc(kMinBlockSize);
     obj->mark();
     EXPECT_TRUE(page->SweepAndDestroy<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+    EXPECT_EQ(sweepHandle().sweptCount, uint64_t(0));
+    EXPECT_EQ(sweepHandle().keptCount, uint64_t(1));
+    EXPECT_EQ(sweepHandle().keptSizeBytes, obj->getSize());
 }
 
 TEST(CustomAllocTest, SingleObjectPageSchedulerNotification) {

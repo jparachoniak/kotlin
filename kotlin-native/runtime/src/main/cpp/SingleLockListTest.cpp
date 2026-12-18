@@ -353,6 +353,62 @@ TEST(SingleLockListTest, LockAndErase) {
     EXPECT_THAT(actualUnlocked, testing::IsEmpty());
 }
 
+TEST(SingleLockListTest, TryLockUncontended) {
+    IntList list;
+    auto lock = list.TryLock();
+    EXPECT_TRUE(lock.owns_lock());
+}
+
+TEST(SingleLockListTest, TryLockContended) {
+    IntList list;
+    auto holderLock = list.Lock();
+
+    bool acquiredWhileHeld = true;
+    ScopedThread([&list, &acquiredWhileHeld]() {
+        auto contenderLock = list.TryLock();
+        acquiredWhileHeld = contenderLock.owns_lock();
+    });
+    EXPECT_FALSE(acquiredWhileHeld);
+
+    holderLock.unlock();
+
+    bool acquiredAfterRelease = false;
+    ScopedThread([&list, &acquiredAfterRelease]() {
+        auto contenderLock = list.TryLock();
+        acquiredAfterRelease = contenderLock.owns_lock();
+    });
+    EXPECT_TRUE(acquiredAfterRelease);
+}
+
+TEST(SingleLockListTest, TryLockRecursive) {
+    SingleLockList<int, std::recursive_mutex> list;
+    auto outerLock = list.Lock();
+    auto innerLock = list.TryLock();
+    EXPECT_TRUE(innerLock.owns_lock());
+
+    bool acquiredWhileBothHeld = true;
+    ScopedThread([&list, &acquiredWhileBothHeld]() {
+        acquiredWhileBothHeld = list.TryLock().owns_lock();
+    });
+    EXPECT_FALSE(acquiredWhileBothHeld);
+
+    innerLock.unlock();
+
+    bool acquiredWhileOuterHeld = true;
+    ScopedThread([&list, &acquiredWhileOuterHeld]() {
+        acquiredWhileOuterHeld = list.TryLock().owns_lock();
+    });
+    EXPECT_FALSE(acquiredWhileOuterHeld);
+
+    outerLock.unlock();
+
+    bool acquiredAfterAllReleased = false;
+    ScopedThread([&list, &acquiredAfterAllReleased]() {
+        acquiredAfterAllReleased = list.TryLock().owns_lock();
+    });
+    EXPECT_TRUE(acquiredAfterAllReleased);
+}
+
 namespace {
 
 class PinnedType : private Pinned {

@@ -43,7 +43,18 @@ private:
 
 
 struct FakeSweepTraits {
-    struct FakeGCSweepScope {};
+    // Records what a page sweep reports, for tests to check.
+    struct FakeGCSweepScope {
+        void addSweptObjects(uint64_t count) noexcept { sweptCount += count; }
+        void addKeptObjects(uint64_t count, size_t sizeBytes) noexcept {
+            keptCount += count;
+            keptSizeBytes += sizeBytes;
+        }
+
+        uint64_t sweptCount = 0;
+        uint64_t keptCount = 0;
+        size_t keptSizeBytes = 0;
+    };
     using GCSweepScope = FakeGCSweepScope;
 
     static GCSweepScope currentGCSweepScope(gc::GCHandle&) noexcept { return FakeGCSweepScope{}; }
@@ -56,6 +67,8 @@ struct FakeSweepTraits {
         }
         return true;
     }
+
+    static size_t keptSizeBytes(uint8_t* element) noexcept { return FakeObjectHeader::at(element)->getSize(); }
 
     static AllocationSize elementSize(uint8_t* element) {
         return AllocationSize::bytesAtLeast(FakeObjectHeader::at(element)->getSize());

@@ -11,6 +11,7 @@
 #include "Common.h"
 #include "SingleLockList.hpp"
 #include "Utils.hpp"
+#include "mm/StragglerPriorityBoost.hpp"
 
 namespace kotlin {
 namespace mm {
@@ -35,6 +36,9 @@ public:
 
     std::unique_lock<Mutex> Lock() noexcept;
 
+    // Does not block. The returned lock owns the registry lock only if no other thread holds it.
+    std::unique_lock<Mutex> TryLock() noexcept;
+
     // Try not to use these methods very often, as (1) thread local access can be slow on some platforms,
     // (2) TLS gets deallocated before our thread destruction hooks run.
     // Using this after `Unregister` for the thread has been called is undefined behaviour.
@@ -57,8 +61,18 @@ public:
     void waitAllThreads(F&& f) noexcept {
         // Disable new threads coming and going.
         auto iter = LockForIter();
-        while (!std::all_of(iter.begin(), iter.end(), std::forward<F>(f))) {
-            std::this_thread::yield();
+        // Declared after `iter`, so its overrides end while the lock still keeps the threads alive.
+        StragglerPriorityBoost boost;
+        while (true) {
+            bool allDone = true;
+            for (auto& thread : iter) {
+                if (!f(thread)) {
+                    allDone = false;
+                    boost.onStraggler(thread);
+                }
+            }
+            if (allDone) return;
+            boost.pause();
         }
     }
 

@@ -9,6 +9,7 @@
 #include "gcScheduler/GCScheduler.hpp"
 #include "gc/GCState.hpp"
 #include "Utils.hpp"
+#include "concurrent/PriorityLoan.hpp"
 #include "concurrent/UtilityThread.hpp"
 #include "mm/GlobalData.hpp"
 #include "gc/GCStatistics.hpp"
@@ -31,6 +32,8 @@ public:
 private:
     void body() noexcept {
         RuntimeLogInfo({kTagGC}, "Initializing %s GC.", GCTraits::kName);
+        // Threads that wait for a collection wait for this thread.
+        PriorityBorrower priorityBorrower;
         while (true) {
             if (auto epoch = state_.waitScheduled()) {
                 PerformFullGC(*epoch);

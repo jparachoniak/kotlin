@@ -58,8 +58,13 @@ public:
         FixedCellRange* prevRange = &nextFree_; // Creating the new free list structure.
         uint32_t prevLive = -blockSize_;
         std::size_t aliveBlocksCount = 0;
+        // The statistics for `sweepHandle` are derived after the loop from `aliveBlocksCount` and `occupiedCells`.
+        // Updating one for every element, in `sweepHandle` or in another counter here, is a load and a store through
+        // the stack per element: the loop already uses every register that arm64 preserves across `trySweepElement`.
+        uint32_t occupiedCells = 0; // Cells that held an element.
         for (uint32_t cell = 0 ; cell < end_ ; cell += blockSize_) {
             // Go through the occupied cells.
+            uint32_t firstOccupiedCell = cell;
             for (; cell < nextFree.first ; cell += blockSize_) {
                 if (SweepTraits::trySweepElement(cells_[cell].data, finalizerQueue, sweepHandle)) {
                     // We should null this cell out, but we will do so in batch later.
@@ -79,6 +84,7 @@ public:
                 }
                 prevLive = cell;
             }
+            occupiedCells += cell - firstOccupiedCell;
             // `cell` now points to a known unoccupied range.
             if (nextFree.last < end_) {
                 cell = nextFree.last;
@@ -93,6 +99,12 @@ public:
         }
 
         allocatedSizeTracker_.afterSweep(aliveBlocksCount * blockSize_ * sizeof(FixedBlockCell));
+        // Every element that was in an occupied cell is either kept or swept.
+        sweepHandle.addSweptObjects(occupiedCells / blockSize_ - aliveBlocksCount);
+        if (aliveBlocksCount > 0) {
+            // All elements of a page have the same size, so the last kept one gives the size of each.
+            sweepHandle.addKeptObjects(aliveBlocksCount, aliveBlocksCount * SweepTraits::keptSizeBytes(cells_[prevLive].data));
+        }
 
         // The page is alive iff a range stored in the page header covers the entire page.
         return nextFree_.first > 0 || nextFree_.last < end_;

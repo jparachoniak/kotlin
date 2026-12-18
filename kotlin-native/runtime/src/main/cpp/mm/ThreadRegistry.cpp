@@ -42,6 +42,10 @@ std::unique_lock<mm::ThreadRegistry::Mutex> mm::ThreadRegistry::Lock() noexcept 
     return list_.Lock();
 }
 
+std::unique_lock<mm::ThreadRegistry::Mutex> mm::ThreadRegistry::TryLock() noexcept {
+    return list_.TryLock();
+}
+
 PERFORMANCE_INLINE mm::ThreadData* mm::ThreadRegistry::CurrentThreadData() const noexcept {
     return CurrentThreadDataNode()->Get();
 }

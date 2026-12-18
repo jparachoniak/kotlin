@@ -30,7 +30,13 @@ struct ObjectSweepTraits {
 
     static GCSweepScope currentGCSweepScope(gc::GCHandle& handle) noexcept { return handle.sweep(); }
 
+    // Returns whether the element was swept. Counting it as swept or kept is left to the caller, which reports
+    // whole pages to `sweepScope`, so that sweeping an element updates no statistics in memory. Only an element
+    // kept for finalization is reported to `sweepScope` here.
     static bool trySweepElement(uint8_t* data, FinalizerQueue& finalizerQueue, GCSweepScope& sweepScope) noexcept;
+
+    // The size in bytes that an element which was not swept adds to the kept size statistics.
+    static size_t keptSizeBytes(uint8_t* data) noexcept;
 
     static AllocationSize elementSize(uint8_t* data);
 };
@@ -40,7 +46,11 @@ struct ExtraDataSweepTraits {
 
     static GCSweepScope currentGCSweepScope(gc::GCHandle& handle) noexcept { return handle.sweepExtraObjects(); }
 
+    // Returns whether the element was swept. Counting it as swept or kept is left to the caller.
     static bool trySweepElement(uint8_t* data, FinalizerQueue& finalizerQueue, GCSweepScope& sweepScope) noexcept;
+
+    // The size in bytes that an element which was not swept adds to the kept size statistics.
+    static size_t keptSizeBytes(uint8_t* data) noexcept;
 
     static AllocationSize elementSize(uint8_t*);
 };

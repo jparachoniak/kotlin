@@ -139,6 +139,16 @@ public:
         stats_.keptCount += 1;
         stats_.keptSizeBytes += sizeBytes;
     }
+    // Add the totals of many objects in one update, for sweepers that count per page.
+    void addSweptObjects(uint64_t count) noexcept {
+        requireValid();
+        stats_.sweptCount += count;
+    }
+    void addKeptObjects(uint64_t count, size_t sizeBytes) noexcept {
+        requireValid();
+        stats_.keptCount += count;
+        stats_.keptSizeBytes += sizeBytes;
+    }
     // To be finalized objects are kept alive.
     void addMarkedObject() noexcept {
         requireValid();
@@ -173,6 +183,16 @@ public:
     void addKeptObject(size_t sizeBytes) noexcept {
         requireValid();
         stats_.keptCount += 1;
+        stats_.keptSizeBytes += sizeBytes;
+    }
+    // Add the totals of many objects in one update, for sweepers that count per page.
+    void addSweptObjects(uint64_t count) noexcept {
+        requireValid();
+        stats_.sweptCount += count;
+    }
+    void addKeptObjects(uint64_t count, size_t sizeBytes) noexcept {
+        requireValid();
+        stats_.keptCount += count;
         stats_.keptSizeBytes += sizeBytes;
     }
 };

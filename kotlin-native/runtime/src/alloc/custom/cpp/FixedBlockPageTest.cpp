@@ -3,6 +3,7 @@
  * that can be found in the LICENSE file.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <random>
 #include <unordered_map>
@@ -147,6 +148,48 @@ TEST_F(CustomAllocatorTest, FixedBlockPageRandomExercise) {
         while (FakeObjectHeader* obj = alloc(page, size)) live.insert(obj);
         EXPECT_EQ(live.size(), BLOCK_COUNT);
         EXPECT_FALSE(page->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+        page->Destroy();
+    }
+}
+
+TEST_F(CustomAllocatorTest, FixedBlockPageSweepStatistics) {
+    std::minstd_rand generator(42);
+    for (uint32_t blockSize = 2; blockSize <= FixedBlockPage::MAX_BLOCK_SIZE; ++blockSize) {
+        FixedBlockPage* page = FixedBlockPage::Create(blockSize);
+        sweepHandle() = {};
+        EXPECT_FALSE(page->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+        EXPECT_EQ(sweepHandle().sweptCount, uint64_t(0));
+        EXPECT_EQ(sweepHandle().keptCount, uint64_t(0));
+        EXPECT_EQ(sweepHandle().keptSizeBytes, size_t(0));
+
+        std::vector<FakeObjectHeader*> liveObjects;
+        for (int gcRound = 0; gcRound < 10; ++gcRound) {
+            // Allocate into the gaps that earlier sweeps left, then keep a random half of the objects.
+            int createCount = generator() % (FixedBlockPage::cellCount() / blockSize);
+            while (createCount-- > 0) {
+                FakeObjectHeader* object = alloc(page, blockSize);
+                if (!object) break;
+                liveObjects.push_back(object);
+            }
+            size_t allocatedCount = liveObjects.size();
+            liveObjects.erase(
+                    std::remove_if(liveObjects.begin(), liveObjects.end(), [&generator](FakeObjectHeader*) { return generator() % 2 == 0; }),
+                    liveObjects.end());
+            for (auto* object : liveObjects) object->mark();
+            sweepHandle() = {};
+            EXPECT_EQ(page->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()), !liveObjects.empty());
+            EXPECT_EQ(sweepHandle().sweptCount, allocatedCount - liveObjects.size());
+            EXPECT_EQ(sweepHandle().keptCount, liveObjects.size());
+            EXPECT_EQ(sweepHandle().keptSizeBytes, liveObjects.size() * AllocationSize::cells(blockSize).inBytes());
+        }
+
+        // Sweep all remaining objects unmarked.
+        size_t remainingCount = liveObjects.size();
+        sweepHandle() = {};
+        EXPECT_FALSE(page->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+        EXPECT_EQ(sweepHandle().sweptCount, remainingCount);
+        EXPECT_EQ(sweepHandle().keptCount, uint64_t(0));
+        EXPECT_EQ(sweepHandle().keptSizeBytes, size_t(0));
         page->Destroy();
     }
 }

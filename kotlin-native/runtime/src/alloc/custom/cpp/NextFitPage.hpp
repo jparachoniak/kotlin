@@ -45,12 +45,20 @@ public:
         CustomAllocDebug("NextFitPage@%p::Sweep()", this);
         Cell* end = cells_ + NextFitPage::cellCount();
         std::size_t aliveBytes = 0;
+        // Statistics are counted in locals and added to `sweepHandle` once per page, so that the loop does not
+        // update the scope through memory for every block.
+        uint64_t sweptCount = 0;
+        uint64_t keptCount = 0;
+        std::size_t keptSizeBytes = 0;
         for (Cell* block = cells_ + 1; block != end; block = block->Next()) {
             if (block->isAllocated_) {
                 if (!SweepTraits::trySweepElement(block->data_, finalizerQueue, sweepHandle)) {
                     aliveBytes += AllocationSize::cells(block->size_).inBytes();
+                    ++keptCount;
+                    keptSizeBytes += SweepTraits::keptSizeBytes(block->data_);
                 } else {
                     block->Deallocate();
+                    ++sweptCount;
                 }
             }
         }
@@ -71,6 +79,8 @@ public:
         RuntimeAssert(aliveBytes == GetAllocatedSizeBytes(),
                       "Sweep counted %zu alive bytes, while GetAllocatedSizeBytes() returns %zu", aliveBytes, GetAllocatedSizeBytes());
         allocatedSizeTracker_.afterSweep(aliveBytes);
+        sweepHandle.addSweptObjects(sweptCount);
+        sweepHandle.addKeptObjects(keptCount, keptSizeBytes);
 
         return aliveBytes > 0;
     }

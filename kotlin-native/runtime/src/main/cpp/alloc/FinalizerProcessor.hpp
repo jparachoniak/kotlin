@@ -14,6 +14,7 @@
 #include "KAssert.h"
 #include "Memory.h"
 #include "Runtime.h"
+#include "concurrent/PriorityLoan.hpp"
 #include "concurrent/ScopedThread.hpp"
 #include "Utils.hpp"
 #include "Logging.hpp"
@@ -71,6 +72,8 @@ public:
         if (finalizerThread_.joinable()) return;
 
         finalizerThread_ = ScopedThread(ScopedThread::attributes().name("GC finalizer processor"), [this] {
+            // Threads that wait for the finalizers of a collection wait for this thread.
+            PriorityBorrower priorityBorrower;
             processingLoop_->initThreadData();
             Kotlin_initRuntimeIfNeeded();
             {

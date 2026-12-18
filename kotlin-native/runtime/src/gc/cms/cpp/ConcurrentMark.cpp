@@ -8,6 +8,7 @@
 #include "gc/MarkAndSweepUtils.hpp"
 #include "gc/GCStatistics.hpp"
 #include "GCImpl.hpp"
+#include "mm/StragglerPriorityBoost.hpp"
 
 using namespace kotlin;
 
@@ -174,6 +175,8 @@ void gc::mark::ConcurrentMark::flushMutatorQueues() noexcept {
 
     {
         FlushActionActivator flushActivator{};
+        // `lockedMutatorsList_` keeps the thread registry locked for this scope.
+        mm::StragglerPriorityBoost boost;
 
         // wait all mutators flushed
         while (true) {
@@ -184,10 +187,11 @@ void gc::mark::ConcurrentMark::flushMutatorQueues() noexcept {
                     markData.ensureFlushActionExecuted();
                 } else if (!markData.flushAction_->executed()) {
                     allDone = false;
+                    boost.onStraggler(mutator);
                 }
             }
             if (allDone) break;
-            std::this_thread::yield();
+            boost.pause();
         }
     }
 

@@ -15,6 +15,7 @@
 #include "gtest/gtest.h"
 
 #include "alloc/AllocatorTestSupport.hpp"
+#include "gc/GCStatistics.hpp"
 #include "mm/ExtraObjectData.hpp"
 #include "FinalizerHooksTestSupport.hpp"
 #include "mm/GlobalData.hpp"
@@ -1245,6 +1246,81 @@ TYPED_TEST_P(TracingGCTest, WeakResurrectionInMark) {
     }
 }
 
+TYPED_TEST_P(TracingGCTest, SweepStatistics) {
+    RunInNewThread([](mm::ThreadData& threadData) {
+        constexpr uint32_t kMediumArrayBytes = 2000;
+        constexpr uint32_t kLargeArrayBytes = 300 * 1024;
+        auto allocateByteArray = [&](uint32_t byteCount) {
+            ObjHolder holder;
+            mm::AllocateArray(&threadData, theByteArrayTypeInfo, byteCount, holder.slot());
+            return holder.obj();
+        };
+
+        StackObjectHolder root1{threadData};
+        StackObjectHolder root2{threadData};
+        auto& keptSmall1 = AllocateObject(threadData);
+        auto& keptSmall2 = AllocateObject(threadData);
+        ObjHeader* keptMedium1 = allocateByteArray(kMediumArrayBytes);
+        ObjHeader* keptMedium2 = allocateByteArray(kMediumArrayBytes);
+        ObjHeader* keptLarge = allocateByteArray(kLargeArrayBytes);
+
+        root1->field1 = keptSmall1.header();
+        root1->field2 = keptMedium1;
+        root1->field3 = keptLarge;
+        root2->field1 = keptSmall2.header();
+        root2->field2 = keptMedium2;
+
+        // Allocate unrooted objects across small, medium, and large size classes to be swept.
+        for (int index = 0; index < 7; ++index) {
+            AllocateObject(threadData);
+        }
+        allocateByteArray(kMediumArrayBytes);
+        allocateByteArray(kMediumArrayBytes);
+        allocateByteArray(kLargeArrayBytes);
+
+        std::vector<ObjHeader*> expectedFirstAlive = {
+                root1.header(), root2.header(), keptSmall1.header(), keptSmall2.header(), keptMedium1, keptMedium2, keptLarge,
+        };
+        size_t expectedFirstKeptBytes = 0;
+        for (ObjHeader* object : expectedFirstAlive) {
+            expectedFirstKeptBytes += alloc::allocatedHeapSize(object);
+        }
+
+        auto runCollection = []() {
+            auto& gc = mm::GlobalData::Instance().gc();
+            auto epoch = gc.Schedule();
+            {
+                NativeOrUnregisteredThreadGuard stateGuard(/* reentrant = */ true);
+                gc.WaitFinalizers(epoch);
+            }
+            return gc::GCHandle::getByEpoch(epoch);
+        };
+
+        auto firstHandle = runCollection();
+        EXPECT_EQ(firstHandle.getMarked().markedCount, expectedFirstAlive.size());
+        EXPECT_EQ(firstHandle.getKeptSizeBytes(), expectedFirstKeptBytes);
+        EXPECT_THAT(Alive(threadData), testing::UnorderedElementsAreArray(expectedFirstAlive));
+
+        // Drop references to one object of each size class and verify the next sweep drops them too.
+        root1->field1 = nullptr;
+        root1->field2 = nullptr;
+        root1->field3 = nullptr;
+
+        std::vector<ObjHeader*> expectedSecondAlive = {
+                root1.header(), root2.header(), keptSmall2.header(), keptMedium2,
+        };
+        size_t expectedSecondKeptBytes = 0;
+        for (ObjHeader* object : expectedSecondAlive) {
+            expectedSecondKeptBytes += alloc::allocatedHeapSize(object);
+        }
+
+        auto secondHandle = runCollection();
+        EXPECT_EQ(secondHandle.getMarked().markedCount, expectedSecondAlive.size());
+        EXPECT_EQ(secondHandle.getKeptSizeBytes(), expectedSecondKeptBytes);
+        EXPECT_THAT(Alive(threadData), testing::UnorderedElementsAreArray(expectedSecondAlive));
+    });
+}
+
 #define TRACING_GC_TEST_LIST \
     RootSet, \
     InterconnectedRootSet, \
@@ -1266,7 +1342,8 @@ TYPED_TEST_P(TracingGCTest, WeakResurrectionInMark) {
     NewThreadsWhileRequestingCollection, \
     FreeObjectWithFreeWeakReversedOrder, \
     MutateBetweenSafePoints, \
-    WeakResurrectionInMark
+    WeakResurrectionInMark, \
+    SweepStatistics
 
 template <typename FixtureImpl>
 class STWMarkGCTest : public TracingGCTest<FixtureImpl> {};

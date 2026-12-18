@@ -153,6 +153,9 @@ public:
 
     std::unique_lock<Mutex> Lock() noexcept { return std::unique_lock(mutex_); }
 
+    // Does not block. The returned lock owns the mutex only if no other thread holds it.
+    std::unique_lock<Mutex> TryLock() noexcept { return std::unique_lock(mutex_, std::try_to_lock); }
+
 private:
     // Expects `mutex_` to be held by the current thread.
     ALWAYS_INLINE void AssertCorrectUnsafe() const noexcept {

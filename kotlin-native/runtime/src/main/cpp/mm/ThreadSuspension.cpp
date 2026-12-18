@@ -6,7 +6,8 @@
 #include "mm/ThreadData.hpp"
 #include "mm/ThreadSuspension.hpp"
 
-#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #include "CallsChecker.hpp"
 #include "Logging.hpp"
@@ -18,8 +19,27 @@ using namespace kotlin;
 namespace {
 
 [[clang::no_destroy]] thread_local std::optional<mm::SafePointActivator> gSafePointActivator = std::nullopt;
-[[clang::no_destroy]] std::mutex gSuspensionRequestMutex;
-[[clang::no_destroy]] std::condition_variable gSuspensionCondVar;
+// Held by the thread that requested a suspension, from the request until `ResumeThreads()`.
+// Suspended threads block on it. A mutex has an owner, so the OS scheduler knows which thread
+// they wait for and can lend it their priority. A condition variable would hide that.
+[[clang::no_destroy]] std::mutex gSuspensionMutex;
+// The thread registry lock of the current thread, from its suspension request until
+// `ResumeThreads()`. A requester takes it before `gSuspensionMutex`. The collectors that keep the
+// registry locked from before a pause take the two in that order, so any other order could
+// deadlock with them.
+[[clang::no_destroy]] thread_local std::optional<std::unique_lock<mm::ThreadRegistry::Mutex>> gThreadRegistryLock = std::nullopt;
+
+// Caller must hold `gSuspensionMutex`: a thread that resumes under that lock relies on no
+// suspension being requested while it holds it.
+void startSuspension(mm::internal::SuspensionReason reason) noexcept {
+    // First enable safepoints.
+    gSafePointActivator = mm::SafePointActivator();
+    // At this point, the mutators are starting to enter safepoint slow paths, but they are not getting
+    // suspended there and continue executing user code.
+    // Now request the threads suspension.
+    mm::internal::gSuspensionRequestReason.store(reason);
+    // The mutators will now start to suspend on their next encountered safepoints.
+}
 
 } // namespace
 
@@ -68,8 +88,8 @@ NO_EXTERNAL_CALLS_CHECK void kotlin::mm::ThreadSuspensionData::suspendIfRequeste
         auto pauseHandle = pauseMutationInScope(internal::gSuspensionRequestReason.load(std::memory_order_relaxed));
 
         threadData_.gc().OnSuspendForGC();
-        std::unique_lock lock(gSuspensionRequestMutex);
-        gSuspensionCondVar.wait(lock, []() { return !IsThreadSuspensionRequested(); });
+        // Blocks until the requester resumes the threads.
+        std::unique_lock lock(gSuspensionMutex);
 
         // Must return to running state under the lock.
         pauseHandle.resume();
@@ -77,11 +97,21 @@ NO_EXTERNAL_CALLS_CHECK void kotlin::mm::ThreadSuspensionData::suspendIfRequeste
 }
 
 void mm::ThreadSuspensionData::requestThreadsSuspension(const char* reason) noexcept {
-    RuntimeAssert(state() == ThreadState::kRunnable, "Requesting thread suspension from the Native state may lead to a deadlock");
+    // `startSuspension()` locks a mutex while this thread counts as running.
+    CallsCheckerIgnoreGuard guard;
 
-    while (!TryRequestThreadsSuspension(reason)) {
-        mm::safePoint(threadData_);
-    }
+    RuntimeAssert(state() == ThreadState::kRunnable, "Requesting thread suspension from the Native state may lead to a deadlock");
+    RuntimeAssert(gSafePointActivator == std::nullopt, "Current thread already suspended threads.");
+
+    // Another requester may be waiting for this thread to stop, so it must not block on the locks
+    // while it counts as running.
+    auto pauseHandle = pauseMutationInScope(reason);
+    gThreadRegistryLock = mm::ThreadRegistry::Instance().Lock();
+    gSuspensionMutex.lock();
+    // No suspension can be requested while this thread holds `gSuspensionMutex`, so it returns to
+    // the running state without a safepoint check.
+    pauseHandle.resume();
+    startSuspension(reason);
 }
 
 PERFORMANCE_INLINE mm::ThreadSuspensionData::MutatorPauseHandle mm::ThreadSuspensionData::pauseMutationInScope(
@@ -94,31 +124,34 @@ void kotlin::mm::RequestThreadsSuspension(internal::SuspensionReason reason) noe
             !mm::ThreadRegistry::Instance().IsCurrentThreadRegistered(),
             "Registered thread must properly handle concurrent suspension requests (suspend if requested)");
 
-    while (!TryRequestThreadsSuspension(reason)) {
-        std::unique_lock lock(gSuspensionRequestMutex);
-        gSuspensionCondVar.wait(lock, []() { return !IsThreadSuspensionRequested(); });
-    }
+    RuntimeAssert(gSafePointActivator == std::nullopt, "Current thread already suspended threads.");
+    // No requester ever waits for an unregistered thread, so this one can block on the locks.
+    gThreadRegistryLock = mm::ThreadRegistry::Instance().Lock();
+    gSuspensionMutex.lock();
+    startSuspension(reason);
 }
 
 bool kotlin::mm::TryRequestThreadsSuspension(internal::SuspensionReason reason) noexcept {
     CallsCheckerIgnoreGuard guard;
 
     RuntimeAssert(gSafePointActivator == std::nullopt, "Current thread already suspended threads.");
-    {
-        std::unique_lock lock(gSuspensionRequestMutex);
+    // The caller may be a runnable thread that another requester waits for, so it must not block
+    // on either lock. A failed attempt is final only once the other requester's suspension is
+    // visible. Until then it retries: a lock is held for an instant by a thread that is resuming
+    // or registering, or by a requester that has not published its request yet. A collector that
+    // keeps the registry locked between its pauses makes this spin until its next pause. That
+    // pause never comes if the collector waits for the spinning thread to reach a safepoint.
+    while (true) {
+        gThreadRegistryLock = mm::ThreadRegistry::Instance().TryLock();
+        if (gThreadRegistryLock->owns_lock() && gSuspensionMutex.try_lock()) break;
+        gThreadRegistryLock = std::nullopt;
         // Someone else has already suspended threads.
-        if (internal::gSuspensionRequestReason.load(std::memory_order_relaxed) != nullptr) {
+        if (IsThreadSuspensionRequested()) {
             return false;
         }
-        // First enable safepoints.
-        gSafePointActivator = mm::SafePointActivator();
-        // At this point, the mutators are starting to enter safepoint slow paths, but they are not getting
-        // suspended there and continue executing user code.
-        // Now request the threads suspension.
-        internal::gSuspensionRequestReason.store(reason);
-        // The mutators will now start to suspend on their next encountered safepoints.
+        std::this_thread::yield();
     }
-
+    startSuspension(reason);
     return true;
 }
 
@@ -133,15 +166,10 @@ void kotlin::mm::WaitForThreadsSuspension() noexcept {
 
 void kotlin::mm::ResumeThreads() noexcept {
     RuntimeAssert(gSafePointActivator != std::nullopt, "Current thread must have suspended threads");
+    RuntimeAssert(gThreadRegistryLock != std::nullopt, "Current thread must hold the thread registry lock of its suspension request");
     gSafePointActivator = std::nullopt;
-
-    // From the std::condition_variable docs:
-    // Even if the shared variable is atomic, it must be modified under
-    // the mutex in order to correctly publish the modification to the waiting thread.
-    // https://en.cppreference.com/w/cpp/thread/condition_variable
-    {
-        std::unique_lock lock(gSuspensionRequestMutex);
-        internal::gSuspensionRequestReason.store(nullptr);
-    }
-    gSuspensionCondVar.notify_all();
+    // Cleared before the unlock: afterwards the next requester may already have stored its reason.
+    internal::gSuspensionRequestReason.store(nullptr);
+    gSuspensionMutex.unlock();
+    gThreadRegistryLock = std::nullopt;
 }

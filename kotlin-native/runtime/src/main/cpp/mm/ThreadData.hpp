@@ -8,6 +8,9 @@
 
 #include <atomic>
 #include <cstdint>
+#if KONAN_APPLE
+#include <pthread.h>
+#endif
 #include <vector>
 
 #include "mm/GlobalData.hpp"
@@ -40,6 +43,11 @@ public:
     ~ThreadData() = default;
 
     uintptr_t threadId() const noexcept { return threadId_; }
+
+#if KONAN_APPLE
+    // The thread this `ThreadData` was created on. Valid while the thread stays registered.
+    pthread_t pthread() const noexcept { return pthread_; }
+#endif
 
     GlobalsRegistry::ThreadQueue& globalsThreadQueue() noexcept { return globalsThreadQueue_; }
 
@@ -77,6 +85,9 @@ public:
 
 private:
     const uintptr_t threadId_;
+#if KONAN_APPLE
+    const pthread_t pthread_ = pthread_self();
+#endif
     GlobalsRegistry::ThreadQueue globalsThreadQueue_;
     ThreadLocalStorage tls_;
     ExternalRCRefRegistry::ThreadQueue externalRCRefRegistry_;

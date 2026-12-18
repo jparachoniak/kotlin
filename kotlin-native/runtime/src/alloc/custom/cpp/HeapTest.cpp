@@ -10,8 +10,10 @@
 #include "CustomAllocatorTestSupport.hpp"
 #include "gtest/gtest.h"
 
+#include "CustomAllocator.hpp"
 #include "FixedBlockPage.hpp"
 #include "GCApi.hpp"
+#include "gc/GCStatistics.hpp"
 #include "gc/GCTestSupport.hpp"
 #include "Heap.hpp"
 #include "SingleObjectPage.hpp"
@@ -76,6 +78,50 @@ TEST_F(CustomAllocatorTest, HeapReuseNextFitPages) {
     heap.PrepareForGC();
     heap.Sweep(gcHandle());
     EXPECT_EQ(page, heap.GetNextFitPage(0, finalizerQueue()));
+}
+
+TEST_F(CustomAllocatorTest, HeapSweepReportsKeptSize) {
+    // Types of different instance sizes that share one FixedBlockPage block size, plus one
+    // NextFitPage type and one SingleObjectPage type.
+    const uint32_t pagedInstanceSizes[] = {9, 12, 16, 1500};
+    TypeInfo pagedTypes[std::size(pagedInstanceSizes)];
+    for (size_t index = 0; index < std::size(pagedInstanceSizes); ++index) {
+        pagedTypes[index].typeInfo_ = &pagedTypes[index];
+        pagedTypes[index].instanceSize_ = pagedInstanceSizes[index];
+        pagedTypes[index].flags_ = 0;
+    }
+    TypeInfo singleObjectType{};
+    singleObjectType.typeInfo_ = &singleObjectType;
+    singleObjectType.instanceSize_ = static_cast<int32_t>(NextFitPage::SIZE);
+    singleObjectType.flags_ = 0;
+
+    Heap heap;
+    auto gcHandle = kotlin::gc::GCHandle::create(1);
+    size_t expectedKeptSizeBytes = 0;
+    {
+        kotlin::alloc::CustomAllocator allocator(heap);
+        auto markScope = gcHandle.mark();
+        // `custom_alloc_test` links `noop_gc`, where `tryResetMark()` always keeps every object,
+        // so mark all allocated objects and verify kept size summation across all page kinds.
+        for (int index = 0; index < 200; ++index) {
+            ObjHeader* object = allocator.CreateObject(&pagedTypes[index % std::size(pagedTypes)]);
+            ASSERT_TRUE(kotlin::gc::test_support::tryMark(object));
+            markScope.addObject();
+            expectedKeptSizeBytes += kotlin::alloc::CustomAllocator::GetAllocatedHeapSize(object);
+        }
+        for (int index = 0; index < 3; ++index) {
+            ObjHeader* object = allocator.CreateObject(&singleObjectType);
+            ASSERT_TRUE(kotlin::gc::test_support::tryMark(object));
+            markScope.addObject();
+            expectedKeptSizeBytes += kotlin::alloc::CustomAllocator::GetAllocatedHeapSize(object);
+        }
+    }
+    heap.PrepareForGC();
+    heap.Sweep(gcHandle);
+    EXPECT_EQ(gcHandle.getKeptSizeBytes(), expectedKeptSizeBytes);
+    gcHandle.finished(); // Asserts that the sweep kept as many objects as were marked.
+    heap.ClearForTests();
+    kotlin::gc::GCHandle::ClearForTests();
 }
 
 TEST_F(CustomAllocatorTest, TraverseAllocatedExtraObjects) {

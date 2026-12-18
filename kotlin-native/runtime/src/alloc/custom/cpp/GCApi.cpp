@@ -40,10 +40,8 @@ std::atomic<size_t> allocatedBytesCounter;
 
 bool kotlin::alloc::ObjectSweepTraits::trySweepElement(uint8_t* object, FinalizerQueue& finalizerQueue, ObjectSweepTraits::GCSweepScope& gcHandle) noexcept {
     auto* heapObject = reinterpret_cast<CustomHeapObject*>(object);
-    auto size = CustomAllocator::GetAllocatedHeapSize(heapObject->object());
     if (gc::tryResetMark(heapObject->heapHeader())) {
         CustomAllocDebug("SweepObject(%p): still alive", heapObject);
-        gcHandle.addKeptObject(size);
         return false;
     }
     auto* extraObject = mm::ExtraObjectData::Get(heapObject->object());
@@ -62,27 +60,27 @@ bool kotlin::alloc::ObjectSweepTraits::trySweepElement(uint8_t* object, Finalize
             if (HasFinalizersDataInObject(heapObject->object())) {
                 // The object must survive until the finalizers for it are finished.
                 gcHandle.addMarkedObject();
-                gcHandle.addKeptObject(size);
                 return false;
             }
             // The object has a finalizer, but all the data for it resides in `ExtraObjectData`. So, detach the object from it, and free it.
             extraObject->UnlinkFromBaseObject();
             CustomAllocDebug("SweepObject(%p): can be reclaimed", heapObject);
-            gcHandle.addSweptObject();
             return true;
         }
         if (!extraObject->getFlag(mm::ExtraObjectData::FLAGS_FINALIZED)) {
             CustomAllocDebug("SweepObject(%p): already waiting to be finalized", heapObject);
             gcHandle.addMarkedObject();
-            gcHandle.addKeptObject(size);
             return false;
         }
         extraObject->UnlinkFromBaseObject();
         extraObject->setFlag(mm::ExtraObjectData::FLAGS_SWEEPABLE);
     }
     CustomAllocDebug("SweepObject(%p): can be reclaimed", heapObject);
-    gcHandle.addSweptObject();
     return true;
+}
+
+size_t kotlin::alloc::ObjectSweepTraits::keptSizeBytes(uint8_t* data) noexcept {
+    return CustomAllocator::GetAllocatedHeapSize(reinterpret_cast<CustomHeapObject*>(data)->object());
 }
 
 kotlin::alloc::AllocationSize kotlin::alloc::ObjectSweepTraits::elementSize(uint8_t* data) {
@@ -90,16 +88,18 @@ kotlin::alloc::AllocationSize kotlin::alloc::ObjectSweepTraits::elementSize(uint
     return AllocationSize::bytesAtLeast(CustomAllocator::GetAllocatedHeapSize(object));
 }
 
-bool kotlin::alloc::ExtraDataSweepTraits::trySweepElement(uint8_t* element, FinalizerQueue&, ExtraDataSweepTraits::GCSweepScope& gcHandle) noexcept {
+bool kotlin::alloc::ExtraDataSweepTraits::trySweepElement(uint8_t* element, FinalizerQueue&, ExtraDataSweepTraits::GCSweepScope&) noexcept {
     auto* extraObject = (reinterpret_cast<ExtraObjectCell*>(element))->Data();
     if (extraObject->getFlag(mm::ExtraObjectData::FLAGS_SWEEPABLE)) {
-        gcHandle.addSweptObject();
         CustomAllocDebug("SweepExtraObject(%p): can be reclaimed", extraObject);
         return true;
     }
-    gcHandle.addKeptObject(sizeof(mm::ExtraObjectData));
     CustomAllocDebug("SweepExtraObject(%p): is still needed", extraObject);
     return false;
+}
+
+size_t kotlin::alloc::ExtraDataSweepTraits::keptSizeBytes(uint8_t*) noexcept {
+    return sizeof(mm::ExtraObjectData);
 }
 
 kotlin::alloc::AllocationSize kotlin::alloc::ExtraDataSweepTraits::elementSize(uint8_t*) {

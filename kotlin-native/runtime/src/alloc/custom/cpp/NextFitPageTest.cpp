@@ -113,6 +113,46 @@ TEST_F(CustomAllocatorTest, NextFitPageSweepReuse) {
     }
 }
 
+TEST_F(CustomAllocatorTest, NextFitPageSweepStatistics) {
+    NextFitPage* emptyPage = NextFitPage::Create(kMinBlockSize);
+    sweepHandle() = {};
+    EXPECT_FALSE(emptyPage->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+    EXPECT_EQ(sweepHandle().sweptCount, uint64_t(0));
+    EXPECT_EQ(sweepHandle().keptCount, uint64_t(0));
+    EXPECT_EQ(sweepHandle().keptSizeBytes, size_t(0));
+    emptyPage->Destroy();
+
+    for (uint32_t seed = 0xC0FFEE0; seed <= 0xC0FFEEF; ++seed) {
+        std::minstd_rand generator(seed);
+        NextFitPage* page = NextFitPage::Create(kMinBlockSize);
+        uint64_t markedCount = 0;
+        uint64_t unmarkedCount = 0;
+        size_t markedSizeBytes = 0;
+        while (FakeObjectHeader* object = alloc(page, kMinBlockSize + generator() % 100)) {
+            if (generator() & 1) {
+                object->mark();
+                ++markedCount;
+                markedSizeBytes += object->getSize();
+            } else {
+                ++unmarkedCount;
+            }
+        }
+        sweepHandle() = {};
+        EXPECT_EQ(page->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()), markedCount > 0);
+        EXPECT_EQ(sweepHandle().sweptCount, unmarkedCount);
+        EXPECT_EQ(sweepHandle().keptCount, markedCount);
+        EXPECT_EQ(sweepHandle().keptSizeBytes, markedSizeBytes);
+
+        // Sweep again without re-marking: all previously kept blocks are now reclaimed.
+        sweepHandle() = {};
+        EXPECT_FALSE(page->Sweep<FakeSweepTraits>(sweepHandle(), finalizerQueue()));
+        EXPECT_EQ(sweepHandle().sweptCount, markedCount);
+        EXPECT_EQ(sweepHandle().keptCount, uint64_t(0));
+        EXPECT_EQ(sweepHandle().keptSizeBytes, size_t(0));
+        page->Destroy();
+    }
+}
+
 TEST_F(CustomAllocatorTest, NextFitPageSweepCoallesce) {
     NextFitPage* page = NextFitPage::Create(kMinBlockSize);
     EXPECT_TRUE(alloc(page, (NextFitPage::cellCount() - 1) / 2 - 1));

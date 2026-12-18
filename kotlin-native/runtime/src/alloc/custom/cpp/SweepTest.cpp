@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "CustomAllocatorTestSupport.hpp"
 #include "gtest/gtest.h"
@@ -35,4 +36,44 @@ TEST_F(CustomAllocatorTest, ExtraDataSweepFullFinalizedPage) {
     EXPECT_FALSE(page->Sweep<kotlin::alloc::ExtraDataSweepTraits>(sweepScope, finalizerQueue()));
     EXPECT_EQ(finalizerQueue().size(), size_t(0));
     page->Destroy();
+}
+
+TEST_F(CustomAllocatorTest, ExtraDataSweepStatistics) {
+    auto* fixedPage = FixedBlockPage::Create(ExtraObjectCell::size().inCells());
+    std::vector<ExtraObjectCell*> liveCells;
+    size_t sweptCount = 0;
+    for (size_t index = 0; ExtraObjectCell* cell = allocExtraObjectCell(fixedPage); ++index) {
+        if (index % 3 == 0) {
+            cell->Data()->setFlag(kotlin::mm::ExtraObjectData::FLAGS_SWEEPABLE);
+            ++sweptCount;
+        } else {
+            liveCells.push_back(cell);
+        }
+    }
+    ASSERT_GT(liveCells.size(), size_t(0));
+    ASSERT_GT(sweptCount, size_t(0));
+
+    auto firstHandle = kotlin::gc::GCHandle::create(1);
+    {
+        auto sweepScope = kotlin::alloc::ExtraDataSweepTraits::currentGCSweepScope(firstHandle);
+        EXPECT_TRUE(fixedPage->Sweep<kotlin::alloc::ExtraDataSweepTraits>(sweepScope, finalizerQueue()));
+    }
+    EXPECT_EQ(firstHandle.getKeptSizeBytes(), liveCells.size() * sizeof(kotlin::mm::ExtraObjectData));
+    EXPECT_EQ(finalizerQueue().size(), size_t(0));
+    firstHandle.finished();
+
+    for (ExtraObjectCell* cell : liveCells) {
+        cell->Data()->setFlag(kotlin::mm::ExtraObjectData::FLAGS_SWEEPABLE);
+    }
+    auto secondHandle = kotlin::gc::GCHandle::create(2);
+    {
+        auto sweepScope = kotlin::alloc::ExtraDataSweepTraits::currentGCSweepScope(secondHandle);
+        EXPECT_FALSE(fixedPage->Sweep<kotlin::alloc::ExtraDataSweepTraits>(sweepScope, finalizerQueue()));
+    }
+    EXPECT_EQ(secondHandle.getKeptSizeBytes(), size_t(0));
+    EXPECT_EQ(finalizerQueue().size(), size_t(0));
+    secondHandle.finished();
+
+    fixedPage->Destroy();
+    kotlin::gc::GCHandle::ClearForTests();
 }
