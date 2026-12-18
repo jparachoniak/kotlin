@@ -41,7 +41,7 @@ The main module contains:
 * C++ parts of the [Native stdlib](#stdlib)
   * scattered around the code
 * Core runtime code
-  * [mm](src/main/cpp/mm): mostly memory management, the name comes from legacy MM / new MM split which doesn't make much sense anymore
+  * [mm](src/main/cpp/mm): mostly memory management, the name comes from legacy MM / new MM split which doesn't make much sense anymore (see [GC priority lending](src/main/cpp/mm/GcPriorityLending.md))
   * lots of files in [the root dir](src/main/cpp)
 * API declarations for other modules to implement; see [Modules](#modules) for details
 * Utilities

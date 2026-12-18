@@ -22,6 +22,7 @@ namespace {
 // Held by the thread that requested a suspension, from the request until `ResumeThreads()`.
 // Suspended threads block on it. A mutex has an owner, so the OS scheduler knows which thread
 // they wait for and can lend it their priority. A condition variable would hide that.
+// See `mm/GcPriorityLending.md` for the full GC priority-lending model and lock ordering.
 [[clang::no_destroy]] std::mutex gSuspensionMutex;
 // The thread registry lock of the current thread, from its suspension request until
 // `ResumeThreads()`. A requester takes it before `gSuspensionMutex`. The collectors that keep the

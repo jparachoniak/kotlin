@@ -26,6 +26,7 @@ class ThreadData;
  * still waited for, and drops the raise on destruction.
  *
  * Raises priority with Darwin QoS overrides. Only yields on other platforms.
+ * See `mm/GcPriorityLending.md` for how all three GC priority-lending mechanisms fit together.
  *
  * Caller must hold the `ThreadRegistry` lock for the lifetime of this object: the lock keeps the
  * waited-for threads registered, and hence alive, while their overrides start and end.

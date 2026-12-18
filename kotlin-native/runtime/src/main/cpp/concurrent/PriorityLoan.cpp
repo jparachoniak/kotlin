@@ -17,11 +17,13 @@ using namespace kotlin;
 
 namespace {
 
-// The marked threads of the whole process. A slot is null while it is free.
+// Process-wide registry of threads currently owning a `PriorityBorrower` (eligible to receive
+// priority loans). Empty slots are null; each worker writes its `pthread_t` in `PriorityBorrower()`
+// and clears it in `~PriorityBorrower()` before exiting.
 //
-// `gBorrowersMutex` guards the slots. A loan also holds it while it starts its overrides: a
-// borrower frees its slot before its thread exits, so under the lock every thread in a slot is
-// alive.
+// `gBorrowersMutex` guards slot updates and is held while `PriorityLoan()` starts its overrides,
+// guaranteeing every non-null `pthread_t` is still alive when `pthread_override_qos_class_start_np`
+// runs.
 [[clang::no_destroy]] std::mutex gBorrowersMutex;
 pthread_t gBorrowers[kMaxPriorityBorrowers] = {};
 

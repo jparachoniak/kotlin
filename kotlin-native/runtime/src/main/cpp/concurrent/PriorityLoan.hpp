@@ -9,19 +9,47 @@
 
 #include "Utils.hpp"
 
+// Priority lending across condition-variable waits on Darwin (no-op on other platforms).
+// See `mm/GcPriorityLending.md` for how all three GC priority-lending mechanisms fit together.
+//
+// XNU propagates QoS automatically across mutexes (which have a kernel-visible owner), but not
+// across condition variables. Two RAII types bridge that gap:
+//
+//   Registered worker thread                        Waiter thread (e.g. UI thread in GC.collect())
+//   ------------------------                        ----------------------------------------------
+//   PriorityBorrower ctor                           PriorityLoan ctor
+//     -> registers pthread_self() in gBorrowers[]     -> snapshots gBorrowers[] under gBorrowersMutex
+//   ... waits for work & executes GC / finalizers     -> starts QoS override on each registered slot
+//   ...                                             ... blocks on std::condition_variable ...
+//   PriorityBorrower dtor (before thread exit)      PriorityLoan dtor (after wakeup)
+//     -> clears its slot back to nullptr              -> ends its overrides (safe even if worker exited)
+//
+// Role in the runtime:
+// Ordinary Kotlin mutator threads do NOT register here (safepoint waits are handled separately by
+// `gSuspensionMutex` priority inheritance and `StragglerPriorityBoost`). Only the runtime's own
+// GC-completion worker threads hold a `PriorityBorrower` -- currently at most two
+// (`kMaxPriorityBorrowers = 2`):
+//   1. The main GC thread (`MainGCThread::body()`).
+//   2. The GC finalizer thread (`FinalizerProcessor`), once started.
+// Callers waiting on a full collection (`GC.collect()` in `GCStateHolder` and heap-pressure
+// `MutatorAssists`) hold a `PriorityLoan` across their condition-variable waits so those worker
+// threads run at the waiter's QoS class.
+//
+// `PriorityLoan` lends only to threads already registered when it is constructed; threads
+// registered later are unaffected. On Darwin it lends `qos_class_self()` (requested QoS, not
+// transitively inherited priority).
+
 namespace kotlin {
 
-// How many threads can be marked with a `PriorityBorrower` at one time. The runtime marks two: the
-// main GC thread and the finalizer thread. A thread marked beyond the limit borrows nothing.
+// Capacity of the process-wide borrower registry: one slot for the main GC thread and one for the
+// finalizer thread. A `PriorityBorrower` created when all slots are full registers nothing.
 inline constexpr size_t kMaxPriorityBorrowers = 2;
 
 /**
- * Marks the current thread as one whose work other threads wait for on a condition variable.
+ * Registers the current thread in the process-wide borrower table so threads waiting on a
+ * condition variable can lend it their priority via `PriorityLoan`.
  *
- * The OS scheduler cannot tell which thread will end such a wait, so it lends this thread nothing
- * on its own. Waiters lend it their priority with a `PriorityLoan`.
- *
- * Create and destroy on the thread it marks.
+ * Create and destroy on the worker thread it registers; destruction must run before thread exit.
  */
 class PriorityBorrower : private Pinned {
 public:
@@ -30,16 +58,9 @@ public:
 };
 
 /**
- * While alive, every thread that was marked with a `PriorityBorrower` when this object was created
- * runs at no less than the priority of the thread that created it. A thread that is marked later
- * borrows nothing from this object.
- *
- * For a thread that sleeps until the borrowers have done some work. Without the loan, a borrower
- * of a lower priority stays descheduled for as long as unrelated threads of a priority in between
- * have work, and the waiter with it.
- *
- * Lends with Darwin QoS overrides and does nothing on other platforms. Lends the QoS class that
- * the creating thread asked for itself: a priority that was lent to that thread is not passed on.
+ * While alive, raises every thread currently registered with a `PriorityBorrower` to at least the
+ * creating thread's requested QoS class (`qos_class_self()`), dropping those overrides on
+ * destruction. No-op on non-Apple platforms.
  */
 class PriorityLoan : private Pinned {
 public:
@@ -48,7 +69,8 @@ public:
 
 private:
 #if KONAN_APPLE
-    // One per borrower. Null where no override was started, and the wait goes on without it.
+    // One override handle per `gBorrowers[]` slot. Null where a slot was empty or starting the
+    // override failed, in which case the wait proceeds without boosting that slot.
     void* overrides_[kMaxPriorityBorrowers] = {};
 #endif
 };
